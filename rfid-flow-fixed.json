@@ -1,0 +1,279 @@
+[
+    {
+        "id": "ab80a8b2fa202484",
+        "type": "serial in",
+        "z": "ead0afc34d91cd8c",
+        "name": "RFID Serial In",
+        "serial": "e1299e27717478a3",
+        "x": 330,
+        "y": 240,
+        "wires": [
+            [
+                "40156c34a43d236c",
+                "4706cc751ada8cf5",
+                "bd2709a84a1571e0"
+            ]
+        ]
+    },
+    {
+        "id": "778391ef50255070",
+        "type": "catch",
+        "z": "ead0afc34d91cd8c",
+        "name": "Catch Errors",
+        "scope": [
+            "ab80a8b2fa202484"
+        ],
+        "x": 530,
+        "y": 360,
+        "wires": [
+            [
+                "0c1d232e2c9b9af2"
+            ]
+        ]
+    },
+    {
+        "id": "0c1d232e2c9b9af2",
+        "type": "debug",
+        "z": "ead0afc34d91cd8c",
+        "name": "Serial Errors",
+        "active": true,
+        "tosidebar": true,
+        "console": true,
+        "tostatus": false,
+        "complete": "error",
+        "targetType": "msg",
+        "x": 730,
+        "y": 360,
+        "wires": []
+    },
+    {
+        "id": "40156c34a43d236c",
+        "type": "debug",
+        "z": "ead0afc34d91cd8c",
+        "name": "RAW Data",
+        "active": true,
+        "tosidebar": true,
+        "console": true,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "x": 530,
+        "y": 180,
+        "wires": []
+    },
+    {
+        "id": "4706cc751ada8cf5",
+        "type": "function",
+        "z": "ead0afc34d91cd8c",
+        "name": "Catch All Data",
+        "func": "// Log everything that comes through\nnode.log('=== DATA RECEIVED ===');\nnode.log('Type: ' + typeof msg.payload);\nnode.log('Is Buffer: ' + Buffer.isBuffer(msg.payload));\n\nif (Buffer.isBuffer(msg.payload)) {\n    node.log('Buffer length: ' + msg.payload.length);\n    node.log('Buffer hex: ' + msg.payload.toString('hex'));\n    node.log('Buffer ascii: ' + msg.payload.toString('ascii'));\n    node.log('Buffer utf8: ' + msg.payload.toString('utf8'));\n    \n    // Check for BB protocol responses\n    if (msg.payload.length > 2) {\n        if (msg.payload[0] === 0xBB) {\n            node.warn('BB Protocol response detected!');\n            node.warn('Command: 0x' + msg.payload[2].toString(16));\n            node.warn('Status: 0x' + msg.payload[3].toString(16));\n        }\n    }\n} else if (typeof msg.payload === 'string') {\n    node.log('String: [' + msg.payload + ']');\n    node.log('String length: ' + msg.payload.length);\n    node.log('String char codes: ' + Array.from(msg.payload).map(c => c.charCodeAt(0)).join(','));\n} else {\n    node.log('Payload: ' + JSON.stringify(msg.payload));\n}\n\nnode.log('Full msg: ' + JSON.stringify(msg, null, 2));\nnode.warn('CHECK CONSOLE FOR DETAILED DATA');\n\nreturn msg;",
+        "outputs": 1,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 530,
+        "y": 300,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "bd2709a84a1571e0",
+        "type": "function",
+        "z": "ead0afc34d91cd8c",
+        "name": "Parse EPC (Enhanced)",
+        "func": "// Enhanced RFID Parser with binary support\nif (!context.buffer) {\n    context.buffer = Buffer.alloc(0);\n}\n\nlet raw = msg.payload;\n\n// Ensure we're working with a Buffer\nif (!Buffer.isBuffer(raw)) {\n    if (typeof raw === 'string') {\n        raw = Buffer.from(raw, 'utf8');\n    } else {\n        node.warn('Unexpected data type: ' + typeof raw);\n        return null;\n    }\n}\n\n// Accumulate buffer\ncontext.buffer = Buffer.concat([context.buffer, raw]);\n\nnode.warn('Received ' + raw.length + ' bytes. Total buffer: ' + context.buffer.length + ' bytes');\nnode.warn('Buffer HEX: ' + context.buffer.toString('hex'));\n\n// Look for BB protocol response: BB 02 22 00 0E [12 bytes EPC] [checksum]\nif (context.buffer.length >= 2 && context.buffer[0] === 0xBB) {\n    // Check if we have a complete response\n    if (context.buffer.length >= 5) {\n        let dataLen = context.buffer[4];\n        let totalLen = 5 + dataLen + 1; // header(5) + data + checksum(1)\n        \n        if (context.buffer.length >= totalLen) {\n            // Extract the full response\n            let response = context.buffer.slice(0, totalLen);\n            context.buffer = context.buffer.slice(totalLen);\n            \n            // Check if this is a tag read response (command 0x22)\n            if (response[2] === 0x22 && response[3] === 0x00) {\n                // EPC typically starts at byte 5 and is 12 bytes (24 hex chars)\n                if (dataLen >= 12) {\n                    let epcBuffer = response.slice(5, 5 + 12);\n                    let epc = epcBuffer.toString('hex').toUpperCase();\n                    \n                    node.warn('✓ EPC Found via BB Protocol: ' + epc);\n                    \n                    msg.payload = {\n                        epc: epc,\n                        timestamp: new Date().toISOString(),\n                        protocol: 'BB',\n                        raw_response: response.toString('hex')\n                    };\n                    return msg;\n                }\n            } else {\n                node.warn('BB response but not tag data. Command: 0x' + response[2].toString(16) + ', Status: 0x' + response[3].toString(16));\n            }\n        }\n    }\n}\n\n// Fallback: Look for EPC pattern anywhere in hex string\nlet hexStr = context.buffer.toString('hex').toUpperCase();\nlet epcMatch = hexStr.match(/E[0-9A-F]{23}/);\n\nif (epcMatch) {\n    let epc = epcMatch[0];\n    let matchIndex = hexStr.indexOf(epc);\n    \n    // Remove processed data from buffer\n    context.buffer = Buffer.from(hexStr.substring(matchIndex + 48), 'hex');\n    \n    node.warn('✓ EPC Found via pattern match: ' + epc);\n    \n    msg.payload = {\n        epc: epc,\n        timestamp: new Date().toISOString(),\n        protocol: 'pattern',\n        raw_hex: raw.toString('hex')\n    };\n    return msg;\n}\n\n// Prevent buffer overflow\nif (context.buffer.length > 500) {\n    node.warn('⚠ Buffer overflow, clearing. Last data: ' + hexStr.substring(0, 50));\n    context.buffer = Buffer.alloc(0);\n}\n\nreturn null;",
+        "outputs": 1,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 550,
+        "y": 240,
+        "wires": [
+            [
+                "0ea4ac7c984c29bb"
+            ]
+        ]
+    },
+    {
+        "id": "0ea4ac7c984c29bb",
+        "type": "debug",
+        "z": "ead0afc34d91cd8c",
+        "name": "Show Tag",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": true,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "payload",
+        "statusType": "auto",
+        "x": 760,
+        "y": 240,
+        "wires": []
+    },
+    {
+        "id": "b9a9a4c2698d12e8",
+        "type": "inject",
+        "z": "ead0afc34d91cd8c",
+        "name": "Start Reading",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 130,
+        "y": 60,
+        "wires": [
+            [
+                "hex_converter_node"
+            ]
+        ]
+    },
+    {
+        "id": "hex_converter_node",
+        "type": "function",
+        "z": "ead0afc34d91cd8c",
+        "name": "Convert Hex Command",
+        "func": "// Convert hex string to Buffer for RFID command\n// BB 00 01 00 00 00 - Start continuous inventory\nlet hexString = \"BB0001000000\";\nlet buffer = Buffer.from(hexString, 'hex');\n\nmsg.payload = buffer;\nnode.warn('Sending START command: ' + buffer.toString('hex'));\nreturn msg;",
+        "outputs": 1,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 340,
+        "y": 60,
+        "wires": [
+            [
+                "f7c9f787490a6fd2"
+            ]
+        ]
+    },
+    {
+        "id": "stop_reading_inject",
+        "type": "inject",
+        "z": "ead0afc34d91cd8c",
+        "name": "Stop Reading",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 130,
+        "y": 100,
+        "wires": [
+            [
+                "stop_hex_converter"
+            ]
+        ]
+    },
+    {
+        "id": "stop_hex_converter",
+        "type": "function",
+        "z": "ead0afc34d91cd8c",
+        "name": "Convert Stop Command",
+        "func": "// BB 00 02 00 00 02 - Stop inventory\nlet hexString = \"BB00020000020\";\nlet buffer = Buffer.from(hexString, 'hex');\n\nmsg.payload = buffer;\nnode.warn('Sending STOP command: ' + buffer.toString('hex'));\nreturn msg;",
+        "outputs": 1,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 340,
+        "y": 100,
+        "wires": [
+            [
+                "f7c9f787490a6fd2"
+            ]
+        ]
+    },
+    {
+        "id": "test_connection_inject",
+        "type": "inject",
+        "z": "ead0afc34d91cd8c",
+        "name": "Test Connection",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 130,
+        "y": 140,
+        "wires": [
+            [
+                "test_hex_converter"
+            ]
+        ]
+    },
+    {
+        "id": "test_hex_converter",
+        "type": "function",
+        "z": "ead0afc34d91cd8c",
+        "name": "Get Firmware Version",
+        "func": "// BB 00 03 00 01 00 04 - Get firmware version\nlet hexString = \"BB00030001000\";\nlet buffer = Buffer.from(hexString, 'hex');\n\nmsg.payload = buffer;\nnode.warn('Sending TEST command (Get Firmware): ' + buffer.toString('hex'));\nreturn msg;",
+        "outputs": 1,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 340,
+        "y": 140,
+        "wires": [
+            [
+                "f7c9f787490a6fd2"
+            ]
+        ]
+    },
+    {
+        "id": "f7c9f787490a6fd2",
+        "type": "serial out",
+        "z": "ead0afc34d91cd8c",
+        "name": "RFID Serial Out",
+        "serial": "e1299e27717478a3",
+        "x": 570,
+        "y": 100,
+        "wires": []
+    },
+    {
+        "id": "e1299e27717478a3",
+        "type": "serial-port",
+        "name": "RFID_PORT",
+        "serialport": "COM1",
+        "serialbaud": "57600",
+        "databits": "8",
+        "parity": "none",
+        "stopbits": "1",
+        "waitfor": "",
+        "dtr": "none",
+        "rts": "none",
+        "cts": "none",
+        "dsr": "none",
+        "newline": "",
+        "bin": "bin",
+        "out": "time",
+        "addchar": "",
+        "responsetimeout": "100"
+    }
+]
