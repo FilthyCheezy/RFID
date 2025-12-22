@@ -1,0 +1,212 @@
+[
+    {
+        "id": "b89f013669632d45",
+        "type": "group",
+        "z": "84502d56ccc882d2",
+        "name": "pdf text extract",
+        "style": {
+            "label": true
+        },
+        "nodes": [
+            "b9e09922d7b3cc4e",
+            "68a8f5f9c03742de",
+            "2f6e6e1120875388",
+            "25c91788990b44b5"
+        ],
+        "x": 84,
+        "y": 239,
+        "w": 862,
+        "h": 82
+    },
+    {
+        "id": "b9e09922d7b3cc4e",
+        "type": "function",
+        "z": "84502d56ccc882d2",
+        "g": "b89f013669632d45",
+        "name": "PDF Text Extractor",
+        "func": "// Extract text directly from PDF using pdftotext (Poppler)\n// This is much more accurate than OCR for text-based PDFs\nconst exec = child_process.exec;\n\n// Get the uploaded PDF file\nconst pdfBuffer = msg.payload;\nconst tempDir = os.tmpdir();\nconst timestamp = Date.now();\nconst pdfPath = path.join(tempDir, `pdf_${timestamp}.pdf`);\nconst txtPath = path.join(tempDir, `pdf_${timestamp}.txt`);\n\n// Save PDF to temp file\ntry {\n    fs.writeFileSync(pdfPath, pdfBuffer);\n} catch (err) {\n    node.error('Error saving PDF file: ' + err.message, msg);\n    return null;\n}\n\n// Extract text from PDF using pdftotext\n// -layout preserves the layout/structure of the document\n// -enc UTF-8 ensures proper character encoding\nconst pdftotextPath = `\"C:\\\\poppler\\\\Library\\\\bin\\\\pdftotext.exe\"`;\nconst pdftotextCmd = `${pdftotextPath} -layout -enc UTF-8 \"${pdfPath}\" \"${txtPath}\"`;\n\nexec(pdftotextCmd, (error, stdout, stderr) => {\n    if (!error) {\n        try {\n            // Read the extracted text\n            const extractedText = fs.readFileSync(txtPath, 'utf8');\n            \n            // Clean up temp files\n            try {\n                fs.unlinkSync(pdfPath);\n                fs.unlinkSync(txtPath);\n            } catch (cleanupErr) {\n                // Ignore cleanup errors\n            }\n            \n            // Send the extracted text\n            msg.payload = extractedText;\n            msg.pdfText = extractedText;\n            node.send(msg);\n        } catch (err) {\n            node.error('Error reading extracted text: ' + err.message, msg);\n        }\n    } else {\n        node.error('PDF text extraction failed. Error: ' + error.message + '\\nMake sure Poppler (pdftotext) is installed and in your PATH.', msg);\n        // Clean up on error\n        try {\n            fs.unlinkSync(pdfPath);\n            if (fs.existsSync(txtPath)) fs.unlinkSync(txtPath);\n        } catch (cleanupErr) {}\n    }\n});\n\nreturn null; // Don't send immediately, wait for async extraction\n",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [
+            {
+                "var": "fs",
+                "module": "fs"
+            },
+            {
+                "var": "path",
+                "module": "path"
+            },
+            {
+                "var": "child_process",
+                "module": "child_process"
+            },
+            {
+                "var": "os",
+                "module": "os"
+            }
+        ],
+        "x": 370,
+        "y": 280,
+        "wires": [
+            [
+                "68a8f5f9c03742de"
+            ]
+        ]
+    },
+    {
+        "id": "68a8f5f9c03742de",
+        "type": "function",
+        "z": "84502d56ccc882d2",
+        "g": "b89f013669632d45",
+        "name": "Extract Products and Quantities",
+        "func": "// Extract ONLY products and quantities from PDF text\nlet pdfText;\nif (typeof msg.payload === 'string') {\n    pdfText = msg.payload;\n} else if (msg.pdfText) {\n    pdfText = msg.pdfText;\n} else {\n    node.warn('No PDF text found in payload');\n    return null;\n}\n\nif (!pdfText || pdfText.trim().length === 0) {\n    node.warn('PDF text is empty');\n    return null;\n}\n\n// Parse products and quantities from the text\nconst products = extractProductsAndQuantities(pdfText);\n\n// Output ONLY products array with product_description and quantity\nmsg.payload = products;\n\nreturn msg;\n\n// Helper function to extract products and quantities\nfunction extractProductsAndQuantities(text) {\n    if (!text) return [];\n    \n    const products = [];\n    const lines = text.split(/\\r?\\n/);\n    \n    // Multiple pattern matching strategies for different PDF formats\n    const quantityPattern = /(?:^|\\s|\\t)(?:qty|quantity|qty\\.|q\\.|q)\\s*:?\\s*(\\d+)/i;\n    const numberPattern = /(?:^|\\s|\\t)(\\d+)\\s*(?:x|×|pcs|pcs\\.|pc|unit|units|qty)?\\s*(.*?)$/i;\n    const productThenNumberPattern = /^(.+?)\\s+(\\d+)\\s*(?:pcs|pcs\\.|pc|unit|units|qty)?\\s*$/i;\n    \n    for (let i = 0; i < lines.length; i++) {\n        const line = lines[i].trim();\n        if (!line || line.length < 3) continue;\n        \n        // Skip header rows\n        const lowerLine = line.toLowerCase();\n        if (lowerLine.includes('product') && lowerLine.includes('description') && lowerLine.includes('quantity')) {\n            continue;\n        }\n        if (lowerLine.includes('item') && lowerLine.includes('qty')) {\n            continue;\n        }\n        \n        let productName = '';\n        let quantity = null;\n        \n        // Pattern 1: \"Qty: 5\" or \"Quantity: 5\"\n        const qtyMatch = line.match(quantityPattern);\n        if (qtyMatch) {\n            quantity = parseInt(qtyMatch[1], 10);\n            const afterQty = line.substring(qtyMatch.index + qtyMatch[0].length).trim();\n            productName = afterQty.replace(/^(description|product|item|name|part|code|no\\.?|#)\\s*:?\\s*/i, '').trim();\n        }\n        \n        // Pattern 2: \"5 Product Name\" or \"5x Product Name\"\n        if (!quantity) {\n            const numMatch = line.match(numberPattern);\n            if (numMatch) {\n                quantity = parseInt(numMatch[1], 10);\n                productName = numMatch[2].trim();\n            }\n        }\n        \n        // Pattern 3: \"Product Name 5\"\n        if (!quantity) {\n            const productMatch = line.match(productThenNumberPattern);\n            if (productMatch) {\n                productName = productMatch[1].trim();\n                quantity = parseInt(productMatch[2], 10);\n            }\n        }\n        \n        // Pattern 4: Tab-separated or multiple spaces\n        if (!quantity) {\n            const parts = line.split(/\\s{2,}|\\t+/);\n            if (parts.length >= 2) {\n                for (let j = parts.length - 1; j >= 0; j--) {\n                    const num = parseInt(parts[j].trim().replace(/[^\\d]/g, ''), 10);\n                    if (!isNaN(num) && num > 0 && num < 10000) {\n                        quantity = num;\n                        productName = parts.slice(0, j).join(' ').trim();\n                        break;\n                    }\n                }\n            }\n        }\n        \n        // Pattern 5: Simple number at start\n        if (!quantity) {\n            const simpleNumMatch = line.match(/^(\\d+)\\s+(.+)$/);\n            if (simpleNumMatch) {\n                quantity = parseInt(simpleNumMatch[1], 10);\n                productName = simpleNumMatch[2].trim();\n            }\n        }\n        \n        // Add to results if valid\n        if (productName && quantity && quantity > 0 && quantity < 10000) {\n            productName = productName.replace(/^[-\\s]+|[-\\s]+$/g, '');\n            \n            if (productName.length >= 2 && !/^(item|product|description|qty|quantity|total|subtotal)$/i.test(productName)) {\n                // Only add product_description and quantity - nothing else\n                products.push({\n                    product_description: productName,\n                    quantity: quantity\n                });\n            }\n        }\n    }\n    \n    // Fallback: aggressive pattern matching if no products found\n    if (products.length === 0) {\n        const allLines = text.split(/\\r?\\n/);\n        for (const line of allLines) {\n            const trimmed = line.trim();\n            if (trimmed.length < 5) continue;\n            \n            const numbers = trimmed.match(/\\d+/g);\n            if (numbers && numbers.length > 0) {\n                let qty = null;\n                for (const num of numbers) {\n                    const n = parseInt(num, 10);\n                    if (n > 0 && n < 1000) {\n                        qty = n;\n                        break;\n                    }\n                }\n                \n                if (qty) {\n                    let product = trimmed.replace(/\\d+/g, '').trim();\n                    product = product.replace(/^(qty|quantity|item|product|description|no\\.?|#)\\s*:?\\s*/i, '').trim();\n                    product = product.replace(/\\s*(pcs|pcs\\.|pc|unit|units|x|×)\\s*$/i, '').trim();\n                    \n                    if (product.length >= 2) {\n                        // Only add product_description and quantity - nothing else\n                        products.push({\n                            product_description: product,\n                            quantity: qty\n                        });\n                    }\n                }\n            }\n        }\n    }\n    \n    return products;\n}\n",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 620,
+        "y": 280,
+        "wires": [
+            [
+                "2f6e6e1120875388"
+            ]
+        ]
+    },
+    {
+        "id": "2f6e6e1120875388",
+        "type": "debug",
+        "z": "84502d56ccc882d2",
+        "g": "b89f013669632d45",
+        "name": "debug 1",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 840,
+        "y": 280,
+        "wires": []
+    },
+    {
+        "id": "25c91788990b44b5",
+        "type": "ui-file-input",
+        "z": "84502d56ccc882d2",
+        "g": "b89f013669632d45",
+        "group": "0ac5ccebc0dc89ff",
+        "name": "",
+        "order": 1,
+        "width": 0,
+        "height": 0,
+        "topic": "topic",
+        "topicType": "msg",
+        "label": "PDF Input",
+        "icon": "paperclip",
+        "allowMultiple": false,
+        "accept": ".pdf",
+        "className": "",
+        "x": 170,
+        "y": 280,
+        "wires": [
+            [
+                "b9e09922d7b3cc4e"
+            ]
+        ]
+    },
+    {
+        "id": "0ac5ccebc0dc89ff",
+        "type": "ui-group",
+        "name": "Read File",
+        "page": "9e7713776f39dfb1",
+        "width": 6,
+        "height": 1,
+        "order": 1,
+        "showTitle": true,
+        "className": "",
+        "visible": "true",
+        "disabled": "false",
+        "groupType": "default"
+    },
+    {
+        "id": "9e7713776f39dfb1",
+        "type": "ui-page",
+        "name": "RFID OCR",
+        "ui": "3868000c71b622f2",
+        "path": "/page1",
+        "icon": "home",
+        "layout": "grid",
+        "theme": "12dfca331235d85b",
+        "breakpoints": [
+            {
+                "name": "Default",
+                "px": "0",
+                "cols": "3"
+            },
+            {
+                "name": "Tablet",
+                "px": "576",
+                "cols": "6"
+            },
+            {
+                "name": "Small Desktop",
+                "px": "768",
+                "cols": "9"
+            },
+            {
+                "name": "Desktop",
+                "px": "1024",
+                "cols": "12"
+            }
+        ],
+        "order": 1,
+        "className": "",
+        "visible": "true",
+        "disabled": "false"
+    },
+    {
+        "id": "3868000c71b622f2",
+        "type": "ui-base",
+        "name": "My Dashboard",
+        "path": "/dashboard",
+        "appIcon": "",
+        "includeClientData": true,
+        "acceptsClientConfig": [
+            "ui-notification",
+            "ui-control"
+        ],
+        "showPathInSidebar": false,
+        "headerContent": "page",
+        "navigationStyle": "default",
+        "titleBarStyle": "default",
+        "showReconnectNotification": true,
+        "notificationDisplayTime": 1,
+        "showDisconnectNotification": true,
+        "allowInstall": false
+    },
+    {
+        "id": "12dfca331235d85b",
+        "type": "ui-theme",
+        "name": "Default Theme",
+        "colors": {
+            "surface": "#ffffff",
+            "primary": "#0094CE",
+            "bgPage": "#eeeeee",
+            "groupBg": "#ffffff",
+            "groupOutline": "#cccccc"
+        },
+        "sizes": {
+            "density": "default",
+            "pagePadding": "12px",
+            "groupGap": "12px",
+            "groupBorderRadius": "4px",
+            "widgetGap": "12px"
+        }
+    }
+]
